@@ -10,14 +10,16 @@ $today = date("Y-m-d");
 $tomorrow = date("Y-m-d", strtotime("+1 day"));
 
 // Ambil deadline yang perlu diingatkan
-$sql = "SELECT d.*, u.email 
-        FROM deadlines d 
+$sql = "SELECT d.*, u.email
+        FROM deadlines d
         JOIN users u ON d.user_id = u.id
-        WHERE 
+        WHERE d.status = 'sedang'
+        AND (
             (d.due_date = ? AND d.reminder_sent_h0 = 0)
             OR
-            (d.due_date = ? AND d.reminder_sent_h1 = 0)";
-            
+            (d.due_date = ? AND d.reminder_sent_h1 = 0)
+        )";
+
 $stmt = $conn->prepare($sql);
 $stmt->bind_param("ss", $today, $tomorrow);
 $stmt->execute();
@@ -26,6 +28,7 @@ $data = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
 foreach ($data as $d) {
 
     $mail = new PHPMailer(true);
+
     try {
         // SMTP
         $mail->isSMTP();
@@ -35,40 +38,83 @@ foreach ($data as $d) {
         $mail->Password = 'jsda fzja lgxk mrwj';
         $mail->SMTPSecure = 'tls';
         $mail->Port = 587;
+        $mail->Timeout = 10;
 
         // Penerima
         $mail->setFrom('089647739129aa@gmail.com', 'Deadline Reminder');
         $mail->addAddress($d['email']);
 
-        // Pesan
         $judul = $d['title'];
-        $tgl = $d['due_date'];
+        $tgl   = $d['due_date'];
 
-        if ($d['due_date'] == $tomorrow) {
+        // ================= H-1 =================
+        if ($d['due_date'] == $tomorrow && $d['reminder_sent_h1'] == 0) {
+
             $mail->Subject = "📌 Reminder H-1: $judul";
-            $mail->Body = "Besok adalah batas waktu tugas: $judul\nDeadline: $tgl.";
-            
-            // tandai sudah kirim
-            $update = $conn->prepare("UPDATE deadlines SET reminder_sent_h1 = 1 WHERE id = ?");
-            $update->bind_param("i", $d['id']);
-            $update->execute();
+            $mail->Body    = "Besok adalah batas waktu tugas: $judul\nDeadline: $tgl.";
+
+            if ($mail->send()) {
+
+                // tandai email terkirim
+                $update = $conn->prepare(
+                    "UPDATE deadlines SET reminder_sent_h1 = 1 WHERE id = ?"
+                );
+                $update->bind_param("i", $d['id']);
+                $update->execute();
+
+                // 🔔 SIMPAN NOTIFIKASI APLIKASI
+                $msg = "Deadline \"$judul\" jatuh BESOK ($tgl)";
+                $notif = $conn->prepare("
+                    INSERT INTO notifications (user_id, deadline_id, title, message, type)
+                    VALUES (?, ?, ?, ?, 'h1')
+                ");
+                $notif->bind_param(
+                    "iiss",
+                    $d['user_id'],
+                    $d['id'],
+                    $judul,
+                    $msg
+                );
+                $notif->execute();
+            }
         }
 
-        if ($d['due_date'] == $today) {
+        // ================= H-0 =================
+        if ($d['due_date'] == $today && $d['reminder_sent_h0'] == 0) {
+
             $mail->Subject = "⏰ Reminder Hari-H: $judul";
-            $mail->Body = "Hari ini adalah deadline tugas: $judul\nDeadline: $tgl.";
+            $mail->Body    = "Hari ini adalah deadline tugas: $judul\nDeadline: $tgl.";
 
-            $update = $conn->prepare("UPDATE deadlines SET reminder_sent_h0 = 1 WHERE id = ?");
-            $update->bind_param("i", $d['id']);
-            $update->execute();
+            if ($mail->send()) {
+
+                $update = $conn->prepare(
+                    "UPDATE deadlines SET reminder_sent_h0 = 1 WHERE id = ?"
+                );
+                $update->bind_param("i", $d['id']);
+                $update->execute();
+
+                // 🔔 SIMPAN NOTIFIKASI APLIKASI
+                $msg = "Deadline \"$judul\" jatuh HARI INI!";
+                $notif = $conn->prepare("
+                    INSERT INTO notifications (user_id, deadline_id, title, message, type)
+                    VALUES (?, ?, ?, ?, 'h0')
+                ");
+                $notif->bind_param(
+                    "iiss",
+                    $d['user_id'],
+                    $d['id'],
+                    $judul,
+                    $msg
+                );
+                $notif->execute();
+            }
         }
-
-        $mail->send();
 
     } catch (Exception $e) {
-        // optional debug
-        // echo "Gagal: {$mail->ErrorInfo}";
+        // optional log
     }
 }
 
-echo "Reminder selesai dijalankan.";
+echo "Reminder selesai dijalankan.\n";
+$conn->close();
+exit;
